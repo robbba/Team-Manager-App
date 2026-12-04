@@ -968,6 +968,10 @@ function openScheduleSettings() {
 function openDataBackupSettings() {
   closeModal('settings-modal');
   updateDefaultJsonStatus();
+  const importButton = document.getElementById('data-import-open-btn');
+  if (importButton) importButton.textContent = startupFileSelectionRequired ? 'Open planner file…' : 'Open another planner…';
+  const saveAsButton = document.getElementById('save-local-as-btn');
+  if (saveAsButton) saveAsButton.textContent = 'Save current planner as…';
   document.getElementById('data-backup-settings-modal').classList.add('open');
 }
 function openOrganisationStructure() {
@@ -2376,13 +2380,17 @@ function refreshPendingRemoteData() {
 
 async function syncNow() {
   if (startupFileSelectionRequired) return;
+  if (remoteUpdateSource === 'none') {
+    showToast('No active planner file is connected. Open a planner file to sync it.', 6000);
+    return;
+  }
   await checkForRemoteFileUpdate({ force: true });
 }
 
-async function requestLocalBackupHandle() {
+async function requestLocalBackupHandle(suggestedName = '', options = {}) {
   const pickerOptions = {
-    id: 'team-manager-json-file',
-    suggestedName: activeFileName || `team-manager-${todayStr()}.json`,
+    id: options.newFile ? 'team-manager-new-year-json-file' : 'team-manager-json-file',
+    suggestedName: suggestedName || activeFileName || `${new Date().getFullYear()}.json`,
     types: [{
       description: 'JSON backup',
       accept: { 'application/json': ['.json'] },
@@ -2841,7 +2849,7 @@ function downloadDataFile() {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  const fileName = activeFileName || `team-manager-${todayStr()}.json`;
+  const fileName = activeFileName || `${new Date().getFullYear()}.json`;
   link.download = fileName;
   document.body.appendChild(link);
   link.click();
@@ -2851,11 +2859,24 @@ function downloadDataFile() {
   return fileName;
 }
 
-async function saveLocalBackupFile(forcePrompt = false) {
+async function saveLocalBackupFile(forcePrompt = false, suggestedName = '', options = {}) {
   if (!canUseFileSystemSave()) {
-    return downloadDataFile();
+    const downloadName = suggestedName || activeFileName || `${new Date().getFullYear()}.json`;
+    const payload = JSON.stringify(persistableSnapshotData(), null, 2);
+    validatePlannerData(JSON.parse(payload));
+    const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = downloadName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    activeFileName = downloadName;
+    return downloadName;
   }
-  if (startupFileSelectionRequired) throw new Error('Choose a planner file before saving changes.');
+  if (startupFileSelectionRequired && options.allowStartup !== true) throw new Error('Choose a planner file before saving changes.');
   let handle = null;
   const mustChooseSaveTarget = forcePrompt;
   if (!forcePrompt) {
@@ -2872,7 +2893,7 @@ async function saveLocalBackupFile(forcePrompt = false) {
   }
   if (!handle || mustChooseSaveTarget) {
     try {
-      handle = await requestLocalBackupHandle();
+      handle = await requestLocalBackupHandle(suggestedName, options);
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
       throw new Error('No JSON file selected. Please select a JSON file to save your data.');
@@ -2901,21 +2922,40 @@ async function saveLocalBackupFile(forcePrompt = false) {
     }
   }
   try {
-    if (lastLoadedFileHandle && await plannerHandlesReferToSameFile(handle, lastLoadedFileHandle)) {
+    const isSameLoadedFile = lastLoadedFileHandle && await plannerHandlesReferToSameFile(handle, lastLoadedFileHandle);
+    const hasActiveFileNameMatch = !!activeFileName && String(handle.name || '').toLocaleLowerCase() === activeFileName.toLocaleLowerCase();
+    if ((isSameLoadedFile || hasActiveFileNameMatch) && options.saveAs) {
+      throw new Error('Choose a different file to create a separate copy.');
+    }
+    if (!isSameLoadedFile && !hasActiveFileNameMatch && options.saveAs) {
+      const targetText = await handle.getFile().then(file => file.text());
+      if (targetText.trim() && !confirm(`Replace the existing data in ${handle.name}? The current planner file will remain unchanged.`)) {
+        const cancelled = new Error('Save As cancelled.');
+        cancelled.name = 'AbortError';
+        throw cancelled;
+      }
+      lastLoadedFileHandle = null;
+      lastLoadedFileSignature = null;
+      baseSnapshot = null;
+    } else if (isSameLoadedFile) {
       lastLoadedFileHandle = handle;
     }
     if (lastLoadedFileHandle && !await plannerHandlesReferToSameFile(handle, lastLoadedFileHandle)) {
       const selectedFile = await handle.getFile();
       const selectedText = await selectedFile.text();
-      if (!selectedText.trim()) throw new Error('The selected save file is empty. Choose the shared planner JSON file.');
-      const selectedData = JSON.parse(selectedText);
-      validatePlannerData(selectedData);
-      applyRemotePlannerData(selectedData);
+      if (selectedText.trim()) {
+        const selectedData = JSON.parse(selectedText);
+        validatePlannerData(selectedData);
+        applyRemotePlannerData(selectedData);
+        lastLoadedFileHandle = handle;
+        lastLoadedFileSignature = plannerFileSignature(selectedText);
+        lastSyncTime = selectedData.savedAt || lastSyncTime;
+        baseSnapshot = { employees: JSON.parse(JSON.stringify(selectedData.employees)), activities: JSON.parse(JSON.stringify(selectedData.activities || selectedData.projects || [])), plannerMaps: plannerMapsFrom(selectedData), data: JSON.parse(JSON.stringify(selectedData)) };
+        throw new Error('The selected file contained planner data. It has been reloaded—review it before saving.');
+      }
       lastLoadedFileHandle = handle;
       lastLoadedFileSignature = plannerFileSignature(selectedText);
-      lastSyncTime = selectedData.savedAt || lastSyncTime;
-      baseSnapshot = { employees: JSON.parse(JSON.stringify(selectedData.employees)), activities: JSON.parse(JSON.stringify(selectedData.activities || selectedData.projects || [])), plannerMaps: plannerMapsFrom(selectedData), data: JSON.parse(JSON.stringify(selectedData)) };
-      throw new Error('The selected file contained newer planner data. It has been reloaded—review it, then select the file again to save your changes.');
+      baseSnapshot = null;
     }
     await writeLocalBackupFile(handle);
     activeFileName = handle.name || activeFileName;
@@ -2946,11 +2986,12 @@ async function saveLocalBackupFile(forcePrompt = false) {
   }
 }
 
-async function saveDataAs() {
+async function saveDataAs(options = {}) {
   if (startupFileSelectionRequired) {
     showToast('Choose a planner JSON file to start viewing or editing.', 6000);
-    return;
+    return false;
   }
+  if (options.saveAs && !options.newFile) options.suggestedName = activeFileName || `${new Date().getFullYear()}.json`;
   const btn = document.getElementById('save-btn');
   const originalText = btn ? btn.innerHTML : '';
   try {
@@ -2962,15 +3003,25 @@ async function saveDataAs() {
       console.warn('Browser recovery error:', recoveryError);
       alert('Browser recovery is unavailable. The JSON file will still be saved.');
     }
-    await saveLocalBackupFile(true);
+    const savedFileName = await saveLocalBackupFile(true, options.suggestedName || '', { newFile: options.newFile === true, saveAs: options.saveAs === true || options.newFile === true });
+    if (!savedFileName) return false;
+    if (options.suggestedName && localBackupFileHandle) {
+      const savedText = await localBackupFileHandle.getFile().then(file => file.text());
+      lastLoadedFileHandle = localBackupFileHandle;
+      lastLoadedFileSignature = plannerFileSignature(savedText);
+      const savedData = JSON.parse(savedText);
+      baseSnapshot = { employees: JSON.parse(JSON.stringify(savedData.employees || [])), activities: JSON.parse(JSON.stringify(savedData.activities || [])), plannerMaps: plannerMapsFrom(savedData), data: savedData };
+    }
     markFileSaved();
-    if (localBackupFileHandle?.name) showToast(`Using JSON file: ${localBackupFileHandle.name}.`, 5000);
+      if (localBackupFileHandle?.name) showToast(`Using JSON file: ${localBackupFileHandle.name}.`, 5000);
     updateSaveButton();
     updateSbStatus();
+    return true;
   } catch (err) {
-    if (err && err.name === 'AbortError') return;
+    if (err && err.name === 'AbortError') return false;
     alert(`Could not save JSON file: ${err?.message || 'Unknown error occurred.'}`);
     updateSaveButton();
+    return false;
   } finally {
     if (btn) btn.innerHTML = originalText;
   }
@@ -3191,9 +3242,313 @@ function openDataImportFlow() {
     beginStartupFileSelection();
     return;
   }
-  pendingPlannerImport = null;
-  const picker = document.getElementById('data-import-json-file');
-  if (picker) picker.click();
+  closeModal('data-backup-settings-modal');
+  importData({ replace: true });
+}
+function openSelectivePlannerImport() {
+  if (!unlockedBossView()) {
+    showToast('Unlock Boss View to selectively merge planner data.', 5000);
+    return;
+  }
+  openPlannerImport();
+}
+function openNewPlanner() {
+  if (startupFileSelectionRequired) {
+    showToast('Open a planner before creating a new planner.', 5000);
+    return;
+  }
+  document.getElementById('new-planner-filename-input').value = '';
+  document.getElementById('new-planner-error').textContent = '';
+  document.getElementById('new-planner-modal').classList.add('open');
+}
+function buildNewYearPlannerSnapshot(options = {}) {
+  const selected = snapshotData();
+  const sections = { personnel: options.personnel === true, configuration: options.configuration === true,
+    activities: options.activities === true, calendar: options.calendar === true, meetings: options.meetings === true,
+    duties: options.duties === true, history: options.history === true };
+  const source = JSON.parse(JSON.stringify(selected));
+  source.departmentColors = source.departmentColors || source.appSettings?.departmentColors || {};
+  source.subdepartmentColors = source.subdepartmentColors || source.appSettings?.subdepartmentColors || {};
+  source.sectionColors = source.sectionColors || source.appSettings?.sectionColors || {};
+  source.processColors = source.processColors || source.appSettings?.processColors || {};
+  source.categories = source.categories || [];
+  source.statuses = source.statuses || [];
+  source.workCodes = source.workCodes || source.appSettings?.workCodes || [];
+  source.shiftTemplates = source.shiftTemplates || source.appSettings?.shiftTemplates || [];
+  const clean = JSON.parse(JSON.stringify(source));
+  if (!sections.personnel) {
+    clean.employees = [];
+    clean.nextEmpId = 1;
+    clean.departmentOrder = {};
+    clean.subdepartmentOrder = {};
+    clean.hierarchyOrder = normalizeHierarchyOrderTree();
+    clean.appSettings.personnelOrganisationName = 'Organisation';
+  } else {
+    clean.employees = source.employees || [];
+    clean.nextEmpId = source.nextEmpId || 1;
+    clean.departmentOrder = source.departmentOrder || {};
+    clean.subdepartmentOrder = source.subdepartmentOrder || {};
+    clean.hierarchyOrder = source.hierarchyOrder || normalizeHierarchyOrderTree();
+  }
+  if (!sections.configuration) {
+    clean.categories = [];
+    clean.nextCatId = 1;
+    clean.statuses = [];
+    clean.dailyStatusesSeparated = true;
+    clean.legacyDailyStatuses = [];
+    clean.activityTypes = [];
+    clean.appSettings = { ...clean.appSettings, activityTypes: [], workCodes: [], shiftTemplates: [], dutyTypes: [], shiftTeams: [], holidays: [], specialDays: { recurring: [], oneOff: [] }, importantDates: [], summaryColumns: null };
+    clean.workCodes = [];
+    clean.shiftTemplates = [];
+    clean.departmentColors = {};
+    clean.subdepartmentColors = {};
+    clean.sectionColors = {};
+    clean.processColors = {};
+  } else {
+    clean.appSettings = { ...source.appSettings, departmentColors: source.departmentColors, subdepartmentColors: source.subdepartmentColors, sectionColors: source.sectionColors, processColors: source.processColors };
+    clean.categories = source.categories;
+    clean.statuses = source.statuses;
+    clean.activityTypes = source.activityTypes || [];
+    clean.workCodes = source.workCodes;
+    clean.shiftTemplates = source.shiftTemplates;
+    clean.departmentColors = source.departmentColors;
+    clean.subdepartmentColors = source.subdepartmentColors;
+    clean.sectionColors = source.sectionColors;
+    clean.processColors = source.processColors;
+  }
+  if (!sections.activities) {
+    clean.activities = [];
+    clean.projects = [];
+    clean.entriesMap = {};
+    clean.activityShiftsMap = {};
+    clean.shiftRotationMap = {};
+    clean.overtimeMap = {};
+    clean.cellNotesMap = {};
+    clean.unavailableMap = {};
+    clean.workScheduleChecksMap = {};
+    clean.nextActId = 1;
+  } else {
+    clean.activities = source.activities || [];
+    clean.entriesMap = source.entriesMap || {};
+    clean.activityShiftsMap = source.activityShiftsMap || {};
+    clean.shiftRotationMap = source.shiftRotationMap || {};
+    clean.overtimeMap = source.overtimeMap || {};
+    clean.cellNotesMap = source.cellNotesMap || {};
+    clean.unavailableMap = source.unavailableMap || {};
+    clean.workScheduleChecksMap = source.workScheduleChecksMap || {};
+  }
+  if (!sections.calendar) {
+    clean.appSettings.holidays = [];
+    clean.appSettings.specialDays = { recurring: [], oneOff: [] };
+    clean.appSettings.importantDates = [];
+  } else {
+    clean.appSettings.holidays = source.appSettings.holidays || [];
+    clean.appSettings.specialDays = source.appSettings.specialDays || { recurring: [], oneOff: [] };
+    clean.appSettings.importantDates = source.appSettings.importantDates || [];
+  }
+  if (!sections.meetings) {
+    clean.meetings = [];
+    clean.meetingTypes = [];
+    clean.workwheelData = { version: 1, wheels: [], activities: [], availableActivities: [] };
+  } else {
+    clean.meetings = source.meetings || [];
+    clean.meetingTypes = source.meetingTypes || [];
+    clean.workwheelData = source.workwheelData || { version: 1, wheels: [], activities: [], availableActivities: [] };
+  }
+  if (!sections.duties) {
+    clean.dutyAssignments = [];
+    clean.appSettings.dutyTypes = [];
+  } else if (!sections.personnel) {
+    clean.dutyAssignments = [];
+    clean.appSettings.dutyTypes = (clean.appSettings.dutyTypes || []).map(type => ({ ...type, eligibleEmployeeIds: [] }));
+  } else {
+    clean.dutyAssignments = source.dutyAssignments || [];
+    clean.appSettings.dutyTypes = source.appSettings.dutyTypes || [];
+  }
+  if (!sections.history) {
+    clean.workScheduleHistory = {};
+    clean.changeLog = [];
+  } else {
+    clean.workScheduleHistory = source.workScheduleHistory || {};
+    clean.changeLog = source.changeLog || [];
+  }
+  if (!sections.personnel) {
+    clean.employees = [];
+    clean.nextEmpId = 1;
+    clean.departmentOrder = {};
+    clean.subdepartmentOrder = {};
+    clean.hierarchyOrder = normalizeHierarchyOrderTree();
+    clean.requirements = [];
+    clean.requirementRecords = {};
+    clean.courses = [];
+    clean.courseStatuses = {};
+  }
+  if (sections.configuration) {
+    clean.requirements = source.requirements || [];
+    clean.courses = source.courses || [];
+    clean.courseStatuses = source.courseStatuses || {};
+  }
+  if (!sections.history && sections.activities) {
+    clean.workScheduleHistory = {};
+    clean.changeLog = [];
+  }
+  clean.savedAt = new Date().toISOString();
+  return clean;
+}
+async function createNewPlanner() {
+  const rawFileName = document.getElementById('new-planner-filename-input').value.trim();
+  const normalizedFileName = rawFileName || `${new Date().getFullYear() + 1}.json`;
+  const fileName = /\.json$/i.test(normalizedFileName) ? normalizedFileName : `${normalizedFileName}.json`;
+  const error = document.getElementById('new-planner-error');
+  if (fileName.length > 120 || /[\\/:*?"<>|\u0000-\u001f]/.test(fileName)) {
+    error.textContent = 'Enter a file name without path separators or reserved characters.';
+    return false;
+  }
+  const originalState = snapshotData();
+  const originalSettings = JSON.parse(JSON.stringify(appSettings));
+  const originalFileState = {
+    localBackupFileHandle, activeFileName, remoteUpdateSource, lastLoadedFileHandle, lastLoadedFileSignature,
+    baseSnapshot, lastSyncTime, saveConflictRequiresManualSave, hasUnsavedChanges,
+    gridYear, gridPeriod, summaryYear, summaryPeriod, boardYear, scheduleAnchorDate, summaryMonthValue, summaryWeekValue,
+  };
+  let plannerStateChanged = false;
+  try {
+    const selections = {
+      personnel: document.getElementById('new-planner-personnel').checked,
+      configuration: document.getElementById('new-planner-configuration').checked,
+      activities: document.getElementById('new-planner-activities').checked,
+      calendar: document.getElementById('new-planner-calendar').checked,
+      meetings: document.getElementById('new-planner-meetings').checked,
+      duties: document.getElementById('new-planner-duties').checked,
+      history: document.getElementById('new-planner-history').checked,
+    };
+    if (!selections.personnel && (selections.activities || selections.meetings || selections.duties || selections.history)) {
+      throw new Error('Copy Personnel and organisation when retaining activities, meetings, duties, or history.');
+    }
+    if (!selections.configuration && (selections.activities || selections.duties)) {
+      throw new Error('Copy Planning configuration when retaining activities or duties.');
+    }
+    const payload = buildNewYearPlannerSnapshot(selections);
+    payload.savedAt = new Date().toISOString();
+    const serialized = validatedPlannerPayload(payload);
+    let handle = null;
+    let downloadedFallback = false;
+    const downloadPlanner = () => {
+      const blob = new Blob([serialized], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      downloadedFallback = true;
+    };
+    if (canUseFileSystemSave()) {
+      handle = await window.showSaveFilePicker({
+        id: 'atlas-new-planner',
+        suggestedName: fileName,
+        types: [{ description: 'ATLAS planner JSON', accept: { 'application/json': ['.json'] } }],
+      });
+      if (lastLoadedFileHandle && await plannerHandlesReferToSameFile(handle, lastLoadedFileHandle)) {
+        throw new Error('Choose a new file name so the active planner is not overwritten.');
+      }
+      try {
+        await replacePlannerFileContents(handle, serialized);
+      } catch (writeError) {
+        if (!['NotAllowedError', 'NoModificationAllowedError', 'SecurityError'].includes(writeError?.name)) throw writeError;
+        console.warn('Could not write directly to the selected planner file; downloading a copy instead.', writeError);
+        handle = null;
+        downloadPlanner();
+      }
+    } else {
+      downloadPlanner();
+    }
+    plannerStateChanged = true;
+    loadFromData(payload);
+    gridYear = year;
+    gridPeriod = 'year';
+    summaryYear = year;
+    summaryPeriod = 'year';
+    boardYear = year;
+    scheduleAnchorDate = `${year}-01-01`;
+    summaryMonthValue = `${year}-01`;
+    summaryWeekValue = isoWeekStringFromDate(new Date(`${year}-01-01T00:00:00`));
+    saveGridPreferences();
+    if (handle && !downloadedFallback) {
+      activeFileName = handle.name || fileName;
+      lastLoadedFileHandle = handle;
+      lastLoadedFileSignature = null;
+      baseSnapshot = { employees: JSON.parse(JSON.stringify(payload.employees || [])), activities: JSON.parse(JSON.stringify(payload.activities || [])), plannerMaps: plannerMapsFrom(payload), data: payload };
+      try {
+        await storeLocalBackupHandle(handle);
+        setRemoteUpdateSource('file-handle');
+        await loadStoredPlannerDirectoryHandle();
+      } catch (storageError) {
+        console.warn('New planner was created, but its file handle could not be remembered:', storageError?.message || storageError);
+        localBackupFileHandle = handle;
+        setRemoteUpdateSource('file-handle');
+      }
+    } else {
+      localBackupFileHandle = null;
+      lastLoadedFileHandle = null;
+      lastLoadedFileSignature = null;
+      activeFileName = fileName;
+      setRemoteUpdateSource('none');
+      try { await saveState(true); } catch (recoveryError) { console.warn('Could not store new planner browser recovery:', recoveryError); }
+    }
+    const settingsModal = document.getElementById('data-backup-settings-modal');
+    const wasSettingsOpen = settingsModal?.classList.contains('open');
+    closeModal('new-planner-modal');
+    if (wasSettingsOpen) closeModal('data-backup-settings-modal');
+    if (downloadedFallback && originalState && !lsSet(LOCAL_STATE_KEY, JSON.stringify(originalState))) {
+      console.warn('New planner was downloaded, but previous browser recovery data could not be restored.');
+    }
+    markFileSaved();
+    renderPage();
+    showToast(handle && !downloadedFallback ? `Created ${fileName}. The previous planner file was not changed.` : `Downloaded ${fileName}. Choose that file when opening the app.`, 7000);
+  } catch (err) {
+    if (plannerStateChanged) {
+      try {
+        loadFromData(originalState);
+        Object.assign(appSettings, originalSettings);
+        localBackupFileHandle = originalFileState.localBackupFileHandle;
+        activeFileName = originalFileState.activeFileName;
+        lastLoadedFileHandle = originalFileState.lastLoadedFileHandle;
+        lastLoadedFileSignature = originalFileState.lastLoadedFileSignature;
+        baseSnapshot = originalFileState.baseSnapshot;
+        lastSyncTime = originalFileState.lastSyncTime;
+        saveConflictRequiresManualSave = originalFileState.saveConflictRequiresManualSave;
+        hasUnsavedChanges = originalFileState.hasUnsavedChanges;
+        gridYear = originalFileState.gridYear;
+        gridPeriod = originalFileState.gridPeriod;
+        summaryYear = originalFileState.summaryYear;
+        summaryPeriod = originalFileState.summaryPeriod;
+        boardYear = originalFileState.boardYear;
+        scheduleAnchorDate = originalFileState.scheduleAnchorDate;
+        summaryMonthValue = originalFileState.summaryMonthValue;
+        summaryWeekValue = originalFileState.summaryWeekValue;
+        await storeLocalBackupHandle(originalFileState.localBackupFileHandle);
+        setRemoteUpdateSource(originalFileState.remoteUpdateSource);
+        persistSettings();
+        if (!lsSet(LOCAL_STATE_KEY, JSON.stringify(originalState))) throw new Error('Browser recovery state could not be restored.');
+        persistFileMeta();
+        saveGridPreferences();
+        renderPage();
+      } catch (restoreError) {
+        console.error('Could not restore active planner after failed year creation:', restoreError);
+        error.textContent = `Could not create planner: ${err?.message || 'Unknown error.'} The previous browser recovery state could not be restored automatically; use Undo or the original planner file.`;
+        document.getElementById('new-planner-modal').classList.add('open');
+        return false;
+      }
+    }
+    if (err?.name === 'AbortError') return false;
+    error.textContent = `Could not create planner: ${err?.message || 'Unknown error.'}`;
+    document.getElementById('new-planner-modal').classList.add('open');
+    return false;
+  }
+  return true;
 }
 async function handleDataImportChoiceFile(event) {
   const file = event.target.files?.[0];
@@ -3252,6 +3607,12 @@ function openPlannerImport() {
     showToast('Unlock Boss View to selectively merge planner data.', 5000);
     return;
   }
+  if (startupFileSelectionRequired) {
+    showToast('Open a planner file before importing selected data.', 5000);
+    return;
+  }
+  document.getElementById('planner-import-modal-title').textContent = 'Import selected data';
+  document.getElementById('planner-import-modal-description').textContent = 'Choose a source planner file and select the data to merge into the active planner.';
   pendingPlannerImport = null;
   document.getElementById('data-import-json-file').value = '';
   document.getElementById('planner-import-json-file').value = '';
@@ -3286,7 +3647,7 @@ async function handlePlannerImportFile(event) {
     document.getElementById('planner-import-selection').style.display = 'none';
     document.getElementById('planner-import-advanced-button').style.display = '';
     document.getElementById('planner-import-choices').style.display = unlockedBossView() ? '' : 'none';
-    document.getElementById('planner-import-modal').classList.add('open');
+    document.getElementById('data-import-modal').classList.add('open');
   } catch (err) {
     pendingPlannerImport = null;
     error.textContent = `Could not read planner file: ${err?.message || 'Check the JSON format.'}`;
@@ -3762,7 +4123,6 @@ let pendingRemoteRefreshData = null;
 let pendingRemoteRefreshSavedAt = null;
 let syncStatusState = 'updated';
 let startupFileSelectionRequired = false;
-let startupRecoveredDataAvailable = false;
 let bossSessionActive = false;
 let teamReportSelectedActivityIds = null;
 
@@ -4320,10 +4680,6 @@ async function saveState(force = false) {
 }
 
 async function saveData() {
-  if (canUseFileSystemSave()) {
-    await saveDataAs();
-    return;
-  }
   const btn = document.getElementById('save-btn');
   const originalText = btn ? btn.innerHTML : '';
   try {
@@ -5362,11 +5718,9 @@ function setStartupFileSelectionRequired(required) {
             <img src="assets/atlas-logo.jpg" alt="ATLAS — Adaptive Timeline, Load and Allocation System" style="display:block;width:100%;height:auto;object-fit:contain;border-radius:6px">
           </div>
           <h3 style="margin-bottom:8px;text-align:center">Choose your data file</h3>
-          <p class="muted" style="line-height:1.5;text-align:center">Open an existing planner JSON or create a blank planner to get started.</p>
-          <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
+          <p class="muted" style="line-height:1.5;text-align:center">Select the planner JSON file to open.</p>
+          <div style="margin-top:14px;display:flex;justify-content:center">
             <button class="btn btn-primary" type="button" onclick="beginStartupFileSelection()">Choose JSON file</button>
-            ${startupRecoveredDataAvailable ? '<button class="btn" type="button" onclick="continueWithRecoveredData()">Use recovered data</button>' : ''}
-            <button class="btn" type="button" onclick="createBlankPlanner()" style="margin-left:8px">Create blank planner</button>
           </div>
         </div>`;
     }
@@ -5380,21 +5734,68 @@ function completeStartupFileSelection() {
 function beginStartupFileSelection() {
   importData({ required: true });
 }
-function continueWithRecoveredData() {
-  startupRecoveredDataAvailable = false;
-  completeStartupFileSelection();
-  showToast('Using recovered browser data. Save it to a new JSON file before editing.', 7000);
-}
 async function createBlankPlanner() {
   try {
-    const fileName = await saveLocalBackupFile(true);
-    if (!fileName) return;
-    markFileSaved();
+    const fileName = await saveLocalBackupFile(true, '', { allowStartup: true });
+    if (!fileName) return false;
     completeStartupFileSelection();
+    markFileSaved();
     showToast(`Created blank planner: ${fileName}.`, 5000);
+    return true;
   } catch (err) {
     if (err?.name !== 'AbortError') alert(`Could not create planner: ${err?.message || 'Unknown error occurred.'}`);
+    return false;
   }
+}
+async function createBlankPlannerFromSettings() {
+  const previousHandle = localBackupFileHandle;
+  const previousFileName = activeFileName;
+  const previousRemoteSource = remoteUpdateSource;
+  const previousLoadedHandle = lastLoadedFileHandle;
+  const previousLoadedSignature = lastLoadedFileSignature;
+  const previousBaseSnapshot = baseSnapshot;
+  const previousLastSyncTime = lastSyncTime;
+  const previousSaveConflict = saveConflictRequiresManualSave;
+  const previousRecovery = lsGet(LOCAL_STATE_KEY);
+  const previousGridYear = gridYear;
+  const previousGridPeriod = gridPeriod;
+  const previousScheduleAnchor = scheduleAnchorDate;
+  loadFromData({});
+  activeFileName = '';
+  localBackupFileHandle = null;
+  lastLoadedFileHandle = null;
+  lastLoadedFileSignature = null;
+  baseSnapshot = null;
+  lastSyncTime = null;
+  saveConflictRequiresManualSave = false;
+  gridYear = new Date().getFullYear();
+  gridPeriod = 'year';
+  scheduleAnchorDate = todayStr();
+  try {
+    closeModal('data-backup-settings-modal');
+    const created = await createBlankPlanner();
+    if (created) return true;
+  } finally {
+    if (hasUnsavedChanges || activeFileName !== previousFileName || localBackupFileHandle !== previousHandle) {
+      loadFromData(previousRecovery ? JSON.parse(previousRecovery) : {});
+      activeFileName = previousFileName;
+      localBackupFileHandle = previousHandle;
+      lastLoadedFileHandle = previousLoadedHandle;
+      lastLoadedFileSignature = previousLoadedSignature;
+      baseSnapshot = previousBaseSnapshot;
+      lastSyncTime = previousLastSyncTime;
+      saveConflictRequiresManualSave = previousSaveConflict;
+      gridYear = previousGridYear;
+      gridPeriod = previousGridPeriod;
+      scheduleAnchorDate = previousScheduleAnchor;
+      setRemoteUpdateSource(previousRemoteSource);
+      if (previousRecovery) lsSet(LOCAL_STATE_KEY, previousRecovery);
+      markFileSaved();
+      saveGridPreferences();
+      renderPage();
+    }
+  }
+  return false;
 }
 // Adds a couple of sample employees/activities for local testing; not part of the release data model.
 async function loadExampleTestData() {
@@ -8191,7 +8592,7 @@ function finishCellSelection(event) {
   document.removeEventListener('pointercancel', finishCellSelection);
   if (!cellSelection.active) return;
   cellSelection.active = false;
-  if (event.type === 'pointercancel' || cellSelection.dates.length < 2) return;
+  if (event.type === 'pointercancel') return;
   const empId = cellSelection.empId;
   const dates = [...cellSelection.dates];
   _showPicker(event, empId, dates);
@@ -8199,7 +8600,6 @@ function finishCellSelection(event) {
 }
 function startCellSelection(event, empId, date) {
   if (event.button !== 0) return;
-  event.preventDefault();
   event.currentTarget.setPointerCapture(event.pointerId);
   suppressCellClick = false;
   pendingRangeSelection = null;
@@ -8269,6 +8669,8 @@ function _showPicker(event, empId, dates) {
     document.getElementById('pk-overtime-toggle').setAttribute('aria-expanded', 'false');
   }
   pickerSelectedStatus = null;
+  document.getElementById('pk-overtime-toggle').style.display = bossSessionActive ? 'none' : '';
+  document.getElementById('pk-unavailable-section').style.display = bossSessionActive ? 'none' : '';
   pickerWorkTimeLifecycles = {};
   const emp = empById(empId);
   const dateLabel = pickerDates.length > 1
@@ -8281,7 +8683,7 @@ function _showPicker(event, empId, dates) {
     ? `${allUnavailable ? 'Clear' : 'Mark'} unavailable`
     : 'Mark employee unavailable for selected date(s)';
   document.getElementById('pk-unavailable-section').innerHTML = `<button type="button" class="pk-btn pk-unavailable-code" aria-pressed="${allUnavailable}" title="${esc(unavailableTitle)}" onclick="toggleEmployeeUnavailable()"><span class="pk-initial">${allUnavailable ? '×' : 'U'}</span><span class="pk-status-label">Unavailable${unavailableEntries.some(Boolean) && !allUnavailable ? ' · some selected' : ''}</span></button>`;
-  document.getElementById('pk-unavailable-section').style.display = bossSessionActive ? 'none' : '';
+  document.getElementById('pk-unavailable-section').style.display = bossSessionActive || pickerSelectedStatus ? 'none' : '';
 
   const acts = activities.filter(act => actParticipantIds(act).includes(empId) && pickerDates.some(date => date >= act.startDate && date <= act.endDate));
   const entry = getEntryObj(`${empId}_${pickerDate}`);
@@ -8649,9 +9051,15 @@ async function pickStatus(key) {
     pickerSelectedStatus = null;
     document.querySelectorAll('#pk-status-btns .pk-btn').forEach(button => button.classList.remove('pk-sel'));
     document.getElementById('pk-duration-section').style.display = 'none';
+    document.getElementById('pk-unavailable-section').style.display = '';
+    document.getElementById('pk-overtime-toggle').style.display = '';
     return;
   }
   pickerSelectedStatus = key;
+  document.getElementById('pk-unavailable-section').style.display = 'none';
+  document.getElementById('pk-overtime-toggle').style.display = 'none';
+  document.getElementById('pk-overtime-section').innerHTML = '';
+  pickerOvertimeExpanded = false;
   pickerStatusLifecycle = existingEntry?.status === key ? (existingEntry.lifecycle || 'confirmed') : 'confirmed';
   if (existingEntry?.status === key) {
     document.getElementById('pk-time').value = existingEntry.durationType === 'time' ? (existingEntry.time || '') : '';
@@ -12888,7 +13296,7 @@ async function bootApp() {
     const fileMeta = JSON.parse(lsGet(LOCAL_FILE_META_KEY) || '{}');
     hasUnsavedChanges = fileMeta.dirty === true;
     activeFileName = typeof fileMeta.fileName === 'string' ? fileMeta.fileName : '';
-    storedRemoteSource = ['portable-default', 'file-handle'].includes(fileMeta.source) ? fileMeta.source : 'none';
+    storedRemoteSource = fileMeta.source === 'portable-default' ? 'portable-default' : 'none';
   } catch (err) { }
   let parsedLocalState = null;
   try {
@@ -12901,23 +13309,6 @@ async function bootApp() {
     console.warn('Could not load local JSON data.');
   }
   let configuredFileLoaded = false;
-  if (storedRemoteSource === 'file-handle') {
-    try {
-      const storedHandle = await loadStoredLocalBackupHandle();
-      if (storedHandle) {
-        const hasPermission = await ensureLocalBackupPermission(storedHandle);
-        if (hasPermission) {
-          const file = await storedHandle.getFile();
-          await loadDataFile(file, storedHandle, { captureDirectory: false });
-          configuredFileLoaded = true;
-        }
-      }
-    } catch (err) {
-      console.warn('Could not restore the configured JSON file:', err?.message || err);
-      await clearStoredLocalBackupHandle();
-      activeFileName = '';
-    }
-  }
   if (!configuredFileLoaded && parsedLocalState) {
     loadFromData(parsedLocalState);
     setRemoteUpdateSource('none');
@@ -12925,7 +13316,6 @@ async function bootApp() {
     // will call markUnsaved() again; do not carry a stale dirty flag from a
     // previous session into the freshly loaded application.
     markFileSaved();
-    startupRecoveredDataAvailable = true;
   } else if (!configuredFileLoaded && storedRemoteSource === 'portable-default') {
     try {
       await loadPortableDefaultPlannerData({ closeSettings: false });

@@ -35,17 +35,16 @@ Recommended startup:
 Opening `index.html` directly with `file://` may block or inconsistently allow file workflows, depending on browser policy. If the selected JSON file is missing, unreadable, or invalid, Team Manager shows a clear message so you can choose a valid file.
 
 Startup behavior:
-- If a previously selected JSON file can be restored, Team Manager reopens it automatically on startup.
-- Otherwise, Team Manager shows a required **Choose your data file** step before normal interaction.
-- Browser recovery state can still be used after a file is selected.
-
-The startup screen also supports **Create blank planner** for a new empty planner.
+- Team Manager shows a required **Choose your data file** step at startup. **Choose JSON file** is the only startup action, so users select the intended planner file directly rather than starting from stale recovered browser data.
+- **Create blank planner** is available under **Application settings → Data & Backup**, not on the startup screen.
 
 Older planner files may store daily codes as `statusTypes`, `absenceCodes`, or legacy activity types; ATLAS migrates these definitions into the current daily-status list when opening the planner. If entries were already removed and the file was saved after their definitions disappeared, restore an earlier planner JSON or backup to recover them.
 
 The **Enable Duty Planner** option in Application settings hides its navigation and page without deleting its types or assignments, so it can be enabled again later.
 
-The startup chooser keeps the routine options **Choose JSON file**, **Use recovered data** (when available), and **Create blank planner**. **Application settings → Data & Backup → Import data…** lets a Boss View administrator select a planner file, load it as the active planner, or selectively merge personnel and activities. Selective work assignments are added only on dates where the matched employee has no existing work, status, rotation, or unavailable marker. **Save As** creates a writable copy. In browsers without direct access to the selected JSON handle, the app requires a writable target file selection when saving; choose the shared `data.json` rather than an older downloaded copy. When the browser has native file access to the selected folder, Team Manager can also write silent weekly backups into a `backups/` subfolder.
+The startup chooser offers **Choose JSON file** only. **Application settings → Data & Backup** provides **Open another planner**, **Import selected data**, **Create new planner**, **Create blank planner**, and **Save current planner as**. Opening another planner replaces the active data; the Boss View-only selective import flow merges personnel and activities instead. Selective work assignments are added only on dates where the matched employee has no existing work, status, rotation, or unavailable marker.
+
+**Create new planner** starts from the active planner and lets you select which data sections to copy. By default it copies personnel/organisation and planning configuration (codes, shifts, categories and settings), while starting with an empty activity and date plan. Enter any file name; `.json` is added automatically, and a blank name defaults to the next calendar year (for example `2027.json`). It creates a separate file; the active planner file is not overwritten. Nothing in the active planner changes until a new file is successfully created; cancelling either the file picker or an existing-file confirmation leaves the current planner unchanged. Select the planner file you want from the startup chooser each time you open the app. **Save current planner as** creates a writable copy. In browsers without direct access to the selected JSON handle, saving downloads a JSON copy; choose that file from the startup screen when opening the app again. When the browser has native file access to the selected folder, Team Manager can also write silent weekly backups into a `backups/` subfolder.
 
 When a shared JSON file is open, the planner checks for external changes every 30 seconds. A viewing-only session stays clean and reloads colleague updates without writing to the shared file. If the session has local edits when the shared file changes, those edits are merged against the last loaded version; review the merged planner before using **Save Changes**. Avoid using stale downloaded copies as the shared source file.
 
@@ -56,7 +55,7 @@ Team Manager checks for external changes and keeps a visible sync status:
 
 Auto-update runs every 30 seconds by default, and **Sync Now** is available next to **Save** for manual sync.
 
-If no JSON file is attached yet, **Save** opens the Save As flow so a newly created blank planner can be saved to a file.
+If no JSON file is attached yet, **Save** opens a file-save dialog so a newly created blank planner can be saved to a file. Save writes to the active file; **Save current planner as** creates a separate copy.
 
 ## Work time codes
 

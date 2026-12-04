@@ -527,7 +527,7 @@
       </div>
       <div class="form-hint">Displays a classification banner (e.g. BEGRENSET) on the Schedule view, Activity Schedule report, Status Board, and on every printed page. Visual only — does not restrict access.</div>
     </div>
-    <div class="form-row"><label>Data & Backup</label><button class="btn" type="button" onclick="openDataBackupSettings()">Open Data & Backup</button><div class="form-hint">Choose planner JSON, Save As, recovery status, and test data.</div></div>
+    <div class="form-row"><label>Planner files</label><button class="btn" type="button" onclick="openDataBackupSettings()">Manage planner files</button><div class="form-hint">Open a planner, create a new planner, save a copy, or review recovery status.</div></div>
     <div class="form-row" style="margin-top:2px">
       <label>About</label>
       <div class="form-hint" id="set-about-version"></div>
@@ -594,19 +594,38 @@
 <div class="modal-bg" id="data-backup-settings-modal">
   <div class="modal" style="width:520px">
     <div class="flex items-center justify-between" style="gap:12px"><h3 style="margin:0">Data & Backup</h3><button class="icon-btn" title="Close" onclick="closeModal('data-backup-settings-modal')">&times;</button></div>
-    <p class="modal-desc">Choose the planner JSON used by ATLAS or save a copy of the active planner.</p>
+    <p class="modal-desc">Open a different planner, create a new planner, or save a separate copy of the active planner.</p>
     <div class="form-hint" id="default-json-status" style="margin-bottom:10px"></div>
-    <div class="flex gap-2" style="flex-wrap:wrap"><button class="btn btn-primary" type="button" onclick="openDataImportFlow()">Import data…</button><button class="btn" id="save-local-as-btn" type="button" onclick="saveDataAs()">Save As…</button></div>
+    <div class="flex gap-2" style="flex-wrap:wrap"><button class="btn btn-primary" id="data-import-open-btn" type="button" onclick="openDataImportFlow()">Open another planner…</button><button class="btn" id="selective-import-open-btn" type="button" onclick="openSelectivePlannerImport()">Import selected data…</button><button class="btn" id="new-planner-btn" type="button" onclick="openNewPlanner()">Create new planner…</button><button class="btn" id="create-blank-planner-btn" type="button" onclick="createBlankPlannerFromSettings()">Create blank planner…</button><button class="btn" id="save-local-as-btn" type="button" onclick="saveDataAs({saveAs:true})">Save current planner as…</button></div>
     <input id="data-import-json-file" type="file" accept="application/json,.json" onchange="handleDataImportChoiceFile(event)" style="display:none">
     <input id="import-json-file" type="file" accept="application/json,.json" onchange="handleImportDataFile(event)" style="display:none">
     <div class="modal-actions"><button class="btn" onclick="closeModal('data-backup-settings-modal')">Done</button></div>
   </div>
 </div>
 
+<div class="modal-bg" id="new-planner-modal">
+  <div class="modal" style="width:min(620px,calc(100vw - 32px));max-height:88vh;overflow:auto">
+    <div class="flex items-center justify-between gap-2"><h3 style="margin:0">Create new planner</h3><button class="icon-btn" type="button" title="Close" onclick="closeModal('new-planner-modal')">&times;</button></div>
+    <p class="modal-desc">Create a separate planner file. The active planner stays unchanged. Select what to copy; date-specific plans are not copied unless selected.</p>
+    <div class="form-row"><label>File name</label><input id="new-planner-filename-input" type="text" maxlength="120" placeholder="e.g. 2027.json"><div class="form-hint">Enter any file name. The app adds <code>.json</code> if needed. Leave it blank to use the next calendar year.</div></div>
+    <div class="form-row"><label>Copy from the active planner</label>
+      <label class="settings-check"><input type="checkbox" id="new-planner-personnel" checked> Personnel and organisation</label>
+      <label class="settings-check"><input type="checkbox" id="new-planner-configuration" checked> Planning configuration (codes, shifts, categories and settings)</label>
+      <label class="settings-check"><input type="checkbox" id="new-planner-activities"> Activities and work assignments</label>
+      <label class="settings-check"><input type="checkbox" id="new-planner-calendar"> Holidays, non-working days and important dates</label>
+      <label class="settings-check"><input type="checkbox" id="new-planner-meetings"> Meetings and Workwheel</label>
+      <label class="settings-check"><input type="checkbox" id="new-planner-duties"> Duty Planner data</label>
+      <label class="settings-check"><input type="checkbox" id="new-planner-history"> Change log and work schedule history</label>
+    </div>
+    <div class="form-hint" id="new-planner-error" role="alert" style="color:var(--danger,#dc2626)"></div>
+    <div class="modal-actions"><button class="btn" type="button" onclick="closeModal('new-planner-modal')">Cancel</button><button class="btn btn-primary" type="button" onclick="createNewPlanner()">Choose location and create</button></div>
+  </div>
+</div>
+
 <div class="modal-bg" id="data-import-modal">
   <div class="modal" style="width:min(720px,calc(100vw - 32px));max-height:88vh;overflow:auto">
-    <div class="flex items-center justify-between gap-2"><h3 style="margin:0">Import data</h3><button class="icon-btn" type="button" title="Close" onclick="closePlannerImport()">&times;</button></div>
-    <p class="modal-desc">Select the planner JSON to load into ATLAS.</p>
+    <div class="flex items-center justify-between gap-2"><h3 id="planner-import-modal-title" style="margin:0">Open planner file</h3><button class="icon-btn" type="button" title="Close" onclick="closePlannerImport()">&times;</button></div>
+    <p class="modal-desc" id="planner-import-modal-description">Choose a planner JSON file to replace the currently open planner. You can merge selected data from a source file using the separate selective import flow.</p>
     <div class="form-row"><label>Source planner file</label><div class="flex items-center gap-2" style="flex-wrap:wrap"><button class="btn" type="button" onclick="document.getElementById('planner-import-json-file').click()">Choose JSON file</button><span id="planner-import-file-name" class="form-hint">No file selected</span></div><div id="planner-import-error" class="form-hint" role="alert" style="color:var(--danger,#dc2626)"></div></div>
     <input id="planner-import-json-file" type="file" accept="application/json,.json" onchange="handlePlannerImportFile(event)" style="display:none">
     <div class="modal-actions"><button class="btn" type="button" onclick="closePlannerImport()">Cancel</button><button class="btn btn-primary" id="planner-import-submit" type="button" onclick="loadSelectedPlannerFile()" disabled>Load everything</button></div>
@@ -813,6 +832,6 @@
   </div>
 </div>
 <script src="app/workwheel.js?v=13"></script>
-<script src="app/app.js?v=129"></script>
+<script src="app/app.js?v=131"></script>
 </body>
 </html>
