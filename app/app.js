@@ -8753,7 +8753,7 @@ function _showPicker(event, empId, dates) {
     const statusCheckState = status ? bossCheckState(empId, 'status', status.key) : 'none';
     const statusItem = status ? `<div class="pk-shift-box">
         <div class="pk-shift-title"><span class="pk-color-dot" style="background:${status.color}"></span><span>Daily code: ${esc(status.label)}${status.isAbsence ? ' (absence)' : ''}</span></div>
-        <div class="pk-save-row"><button class="pk-chip${statusCheckState !== 'none' ? ' sel' : ''}" onclick="toggleBossCheck(${empId},'status',${JSON.stringify(status.key)})">${statusCheckState === 'all' ? '✓ Checked' : (statusCheckState === 'some' ? '◐ Partly checked' : 'Mark checked')}</button></div>
+        <div class="pk-save-row"><button class="pk-chip${statusCheckState !== 'none' ? ' sel' : ''}" type="button" onclick="toggleBossCheck(${empId},'status',${esc(JSON.stringify(status.key))})">${statusCheckState === 'all' ? '✓ Checked' : (statusCheckState === 'some' ? '◐ Partly checked' : 'Mark checked')}</button></div>
       </div>` : '';
     const activityItems = acts.map(act => {
       const checkState = bossCheckState(empId, 'activity', act.id);
@@ -8766,7 +8766,7 @@ function _showPicker(event, empId, dates) {
   } else if (acts.length) {
     const status = bossSessionActive && entry ? siFor(entry.status) : null;
     const statusCheckState = status ? bossCheckState(empId, 'status', status.key) : 'none';
-    const statusCheckItem = status ? `<div class="pk-shift-box"><div class="pk-shift-title"><span class="pk-color-dot" style="background:${status.color}"></span><span>Daily code: ${esc(status.label)}${status.isAbsence ? ' (absence)' : ''}</span></div><div class="pk-save-row"><button class="pk-chip${statusCheckState !== 'none' ? ' sel' : ''}" type="button" onclick="toggleBossCheck(${empId},'status',${JSON.stringify(status.key)})">${statusCheckState === 'all' ? '✓ Checked' : (statusCheckState === 'some' ? '◐ Partly checked' : 'Mark checked')}</button></div></div>` : '';
+    const statusCheckItem = status ? `<div class="pk-shift-box"><div class="pk-shift-title"><span class="pk-color-dot" style="background:${status.color}"></span><span>Daily code: ${esc(status.label)}${status.isAbsence ? ' (absence)' : ''}</span></div><div class="pk-save-row"><button class="pk-chip${statusCheckState !== 'none' ? ' sel' : ''}" type="button" onclick="toggleBossCheck(${empId},'status',${esc(JSON.stringify(status.key))})">${statusCheckState === 'all' ? '✓ Checked' : (statusCheckState === 'some' ? '◐ Partly checked' : 'Mark checked')}</button></div></div>` : '';
     sect.innerHTML = (statusCheckItem ? '<div class="pk-sep"></div><div class="pk-label">Work schedule check</div>' + statusCheckItem : '') + '<div class="pk-sep"></div><div class="pk-label">Activity assignment</div>' + acts.map(act => {
       const firstDate = pickerDates.find(date => date >= act.startDate && date <= act.endDate) || pickerDate;
       const assignmentKey = `${empId}_${firstDate}_${act.id}`;
